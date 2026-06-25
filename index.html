@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+    <title>Screen Share</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0a0a0a;
+            color: white;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .container {
+            max-width: 500px;
+            width: 100%;
+            text-align: center;
+        }
+        .logo { font-size: 80px; margin-bottom: 20px; }
+        h1 {
+            font-size: 28px;
+            margin-bottom: 10px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .subtitle { color: #888; margin-bottom: 30px; font-size: 14px; }
+        .btn {
+            padding: 20px 40px;
+            font-size: 22px;
+            border: none;
+            border-radius: 16px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: transform 0.2s;
+            width: 100%;
+            touch-action: manipulation;
+        }
+        .btn:active { transform: scale(0.95); }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-share {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .btn-share.sharing {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+        }
+        #status {
+            margin-top: 20px;
+            padding: 12px;
+            border-radius: 10px;
+            background: #1a1a1a;
+            color: #aaa;
+            font-size: 14px;
+            min-height: 50px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #status.active { color: #4ade80; background: #1a2a1a; }
+        #status.error { color: #f87171; background: #2a1a1a; }
+        #status.info { color: #60a5fa; background: #1a2a3a; }
+        .preview {
+            margin-top: 20px;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #1a1a1a;
+            display: none;
+            aspect-ratio: 16/9;
+        }
+        .preview video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+        .server-input {
+            width: 100%;
+            padding: 12px;
+            background: #1a1a1a;
+            border: 1px solid #333;
+            border-radius: 10px;
+            color: white;
+            font-size: 14px;
+            margin-bottom: 15px;
+            text-align: center;
+        }
+        .server-input:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        .label { color: #888; font-size: 14px; margin-bottom: 5px; display: block; }
+        .mode-buttons {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .mode-btn {
+            flex: 1;
+            padding: 10px;
+            border: 2px solid #333;
+            background: transparent;
+            color: #888;
+            border-radius: 10px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+        .mode-btn.active {
+            border-color: #667eea;
+            color: white;
+            background: rgba(102, 126, 234, 0.2);
+        }
+        .connection-info {
+            margin-top: 10px;
+            padding: 8px;
+            background: #1a1a1a;
+            border-radius: 8px;
+            font-size: 12px;
+            color: #555;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="logo">📱💻</div>
+        <h1>Screen Share</h1>
+        <p class="subtitle">Share your screen or watch someone else's</p>
+
+        <label class="label">Server Address</label>
+        <input type="text" id="serverInput" class="server-input" 
+               placeholder="e.g., http://192.168.1.100:3000" 
+               value="http://localhost:3000">
+
+        <div class="mode-buttons">
+            <button class="mode-btn active" data-mode="share">📤 Share</button>
+            <button class="mode-btn" data-mode="watch">👀 Watch</button>
+        </div>
+
+        <button id="actionBtn" class="btn btn-share">🎥 Start Sharing</button>
+
+        <div id="status">💡 Enter server address and choose mode</div>
+
+        <div class="preview" id="preview">
+            <video id="localVideo" autoplay muted playsinline></video>
+            <video id="remoteVideo" autoplay playsinline></video>
+        </div>
+
+        <div class="connection-info" id="connectionInfo">🔌 Not connected</div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        // DOM elements
+        const serverInput = document.getElementById('serverInput');
+        const actionBtn = document.getElementById('actionBtn');
+        const statusDiv = document.getElementById('status');
+        const connectionInfo = document.getElementById('connectionInfo');
+        const localVideo = document.getElementById('localVideo');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const preview = document.getElementById('preview');
+        const modeBtns = document.querySelectorAll('.mode-btn');
+
+        // State
+        let socket = null;
+        let peerConnection = null;
+        let stream = null;
+        let currentMode = 'share';
+        let isActive = false;
+
+        const configuration = {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+            ]
+        };
+
+        // Mode selection
+        modeBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                modeBtns.forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                currentMode = btn.dataset.mode;
+                resetConnection();
+                updateUI();
+            });
+        });
+
+        function updateUI() {
+            if (currentMode === 'share') {
+                actionBtn.textContent = isActive ? '⏹ Stop Sharing' : '🎥 Start Sharing';
+                statusDiv.textContent = isActive ? '📡 Sharing screen...' : '📤 Share mode: Click to share your screen';
+            } else {
+                actionBtn.textContent = isActive ? '⏹ Disconnect' : '🔗 Connect to Watch';
+                statusDiv.textContent = isActive ? '👀 Watching...' : '👀 Watch mode: Click to connect';
+            }
+        }
+
+        // Connect to server
+        function connectServer() {
+            const serverUrl = serverInput.value.trim();
+            if (!serverUrl) {
+                statusDiv.className = 'error';
+                statusDiv.textContent = '❌ Please enter a server address';
+                return false;
+            }
+
+            if (socket) {
+                socket.disconnect();
+                socket = null;
+            }
+
+            try {
+                socket = io(serverUrl);
+                
+                socket.on('connect', () => {
+                    connectionInfo.textContent = '✅ Connected to server';
+                    connectionInfo.style.color = '#4ade80';
+                    statusDiv.className = 'info';
+                    statusDiv.textContent = '✅ Connected! Waiting for other device...';
+                    
+                    if (currentMode === 'share') {
+                        socket.emit('host-connect');
+                    } else {
+                        socket.emit('viewer-connect');
+                    }
+                });
+
+                socket.on('disconnect', () => {
+                    connectionInfo.textContent = '❌ Disconnected from server';
+                    connectionInfo.style.color = '#f87171';
+                    resetConnection();
+                });
+
+                socket.on('status', (msg) => {
+                    statusDiv.textContent = msg;
+                });
+
+                // WebRTC signaling
+                socket.on('offer', handleOffer);
+                socket.on('answer', handleAnswer);
+                socket.on('ice-candidate', handleIceCandidate);
+                socket.on('host-disconnected', () => {
+                    statusDiv.className = 'error';
+                    statusDiv.textContent = '❌ Host disconnected';
+                    resetConnection();
+                });
+                socket.on('viewer-disconnected', () => {
+                    statusDiv.className = 'info';
+                    statusDiv.textContent = '👀 Viewer disconnected';
+                });
+
+                return true;
+            } catch (error) {
+                statusDiv.className = 'error';
+                statusDiv.textContent = `❌ ${error.message}`;
+                return false;
+            }
+        }
+
+        // Action button
+        actionBtn.addEventListener('click', async () => {
+            if (!socket || !socket.connected) {
+                if (!connectServer()) return;
+                // Wait a moment for connection
+                setTimeout(() => actionBtn.click(), 500);
+                return;
+            }
+
+            if (currentMode === 'share') {
+                if (isActive) {
+                    stopSharing();
+                } else {
+                    await startSharing();
+                }
+            } else {
+                if (isActive) {
+                    disconnectWatch();
+                } else {
+                    await startWatching();
+                }
+            }
+        });
+
+        // Share mode
+        async function startSharing() {
+            try {
+                stream = await navigator.mediaDevices.getDisplayMedia({
+                    video: { displaySurface: 'browser', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+                    audio: true
+                });
+
+                localVideo.srcObject = stream;
+                localVideo.style.display = 'block';
+                remoteVideo.style.display = 'none';
+                preview.style.display = 'block';
+
+                peerConnection = new RTCPeerConnection(configuration);
+                stream.getTracks().forEach(track => peerConnection.addTrack(track, stream));
+
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+                socket.emit('offer', { offer });
+
+                peerConnection.onicecandidate = (event) => {
+                    if (event.candidate) {
+                        socket.emit('ice-candidate', { candidate: event.candidate });
+                    }
+                };
+
+                isActive = true;
+                updateUI();
+                statusDiv.className = 'active';
+                statusDiv.textContent = '📡 Sharing screen... Waiting for viewer';
+
+                stream.getVideoTracks()[0].onended = () => stopSharing();
+
+            } catch (error) {
+                statusDiv.className = 'error';
+                statusDiv.textContent = `❌ ${error.message || 'Failed to share'}`;
+            }
+        }
+
+        function stopSharing() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+            }
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            localVideo.srcObject = null;
+            preview.style.display = 'none';
+            isActive = false;
+            updateUI();
+            statusDiv.className = '';
+            statusDiv.textContent = '💡 Sharing stopped';
+        }
+
+        // Watch mode
+        async function startWatching() {
+            if (!socket || !socket.connected) {
+                if (!connectServer()) return;
+                setTimeout(() => startWatching(), 500);
+                return;
+            }
+
+            isActive = true;
+            updateUI();
+            statusDiv.className = 'info';
+            statusDiv.textContent = '⏳ Waiting for host...';
+        }
+
+        function disconnectWatch() {
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            remoteVideo.srcObject = null;
+            remoteVideo.style.display = 'none';
+            isActive = false;
+            updateUI();
+            statusDiv.className = '';
+            statusDiv.textContent = '💡 Disconnected';
+        }
+
+        // WebRTC handlers
+        async function handleOffer(data) {
+            try {
+                peerConnection = new RTCPeerConnection(configuration);
+                peerConnection.ontrack = (event) => {
+                    if (event.streams[0]) {
+                        remoteVideo.srcObject = event.streams[0];
+                        remoteVideo.style.display = 'block';
+                        localVideo.style.display = 'none';
+                        preview.style.display = 'block';
+                        statusDiv.className = 'active';
+                        statusDiv.textContent = '📺 Watching screen!';
+                    }
+                };
+                peerConnection.onicecandidate = (event) => {
+                    if (event.candidate) {
+                        socket.emit('ice-candidate', { candidate: event.candidate });
+                    }
+                };
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                socket.emit('answer', { answer });
+            } catch (error) {
+                console.error('Offer error:', error);
+            }
+        }
+
+        async function handleAnswer(data) {
+            if (peerConnection) {
+                try {
+                    await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+                } catch (error) {
+                    console.error('Answer error:', error);
+                }
+            }
+        }
+
+        async function handleIceCandidate(data) {
+            if (peerConnection && data.candidate) {
+                try {
+                    await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+                } catch (error) {
+                    console.error('ICE error:', error);
+                }
+            }
+        }
+
+        function resetConnection() {
+            stopSharing();
+            disconnectWatch();
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            isActive = false;
+            updateUI();
+        }
+
+        // Initial state
+        updateUI();
+        connectionInfo.textContent = '🔌 Not connected - enter server address';
+    </script>
+</body>
+</html>
